@@ -1,0 +1,289 @@
+import React, { useState, useRef } from 'react';
+import { MapPin, Map as MapIcon, Loader2, UploadCloud, Utensils, RefreshCw, Image as ImageIcon, ChevronRight, Clock, Globe } from 'lucide-react';
+
+export default function App() {
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [uploadedImage, setUploadedImage] = useState(null);
+  const [extractedLocation, setExtractedLocation] = useState(null);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [history, setHistory] = useState([]); // 新增：儲存搜尋紀錄的狀態
+  const fileInputRef = useRef(null);
+
+  // Gemini API 圖片辨識功能 (擷取特定店家名稱與地址)
+  const analyzeImageForLocation = async (base64Data, mimeType) => {
+    const apiKey = ""; // 執行環境會自動提供 API Key
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+    const payload = {
+      contents: [{
+        role: "user",
+        parts: [
+          { text: "這是一張包含餐廳或店家資訊的圖片（可能是 Google 地圖截圖、IG 文章截圖、名片或店面照）。請幫我從圖片中找出這家店的「名稱」、「地址」，以及它所屬的「國家」。如果只有名稱或只有地址，也請盡可能擷取。如果圖片中完全沒有任何店家資訊，請回傳空值。" },
+          { inlineData: { mimeType: mimeType, data: base64Data } }
+        ]
+      }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            name: { type: "STRING", description: "餐廳或店家名稱" },
+            address: { type: "STRING", description: "餐廳地址" },
+            country: { type: "STRING", description: "所屬國家（如：台灣、日本、韓國等），若無法判斷請填寫「未分類」" }
+          }
+        }
+      }
+    };
+
+    const maxRetries = 5;
+    const delays = [1000, 2000, 4000, 8000, 16000];
+    
+    for (let i = 0; i <= maxRetries; i++) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+        const result = await response.json();
+        const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+        return text ? JSON.parse(text) : null;
+      } catch (error) {
+        if (i === maxRetries) {
+          console.error("圖片分析失敗:", error);
+          return null;
+        }
+        await new Promise(r => setTimeout(r, delays[i]));
+      }
+    }
+  };
+
+  // 處理圖片上傳
+  const handleImageUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    setIsAnalyzing(true);
+    setStatusMessage('AI 正在讀取截圖資訊...');
+    setExtractedLocation(null);
+    
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      const dataUrl = reader.result;
+      setUploadedImage(dataUrl);
+
+      const mimeType = dataUrl.split(';')[0].split(':')[1];
+      const base64Data = dataUrl.split(',')[1];
+
+      const locationData = await analyzeImageForLocation(base64Data, mimeType);
+      
+      if (locationData && (locationData.name || locationData.address)) {
+        const locationWithCountry = {
+          ...locationData,
+          country: locationData.country || '未分類',
+          id: Date.now()
+        };
+        setExtractedLocation(locationWithCountry);
+        // 將新紀錄加入歷史清單的最前面
+        setHistory(prev => [locationWithCountry, ...prev]);
+        setStatusMessage('分析完成！已自動儲存紀錄。');
+      } else {
+        setStatusMessage('找不到店家資訊，請換一張截圖試試。');
+      }
+      setIsAnalyzing(false);
+      
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // 重新開始
+  const resetApp = () => {
+    setUploadedImage(null);
+    setExtractedLocation(null);
+    setStatusMessage('');
+  };
+
+  // 開啟 Google Maps
+  const openGoogleMaps = (locationToOpen) => {
+    const target = locationToOpen || extractedLocation;
+    if (!target) return;
+    const query = encodeURIComponent(`${target.name || ''} ${target.address || ''}`.trim());
+    window.open(`https://www.google.com/maps/search/?api=1&query=${query}`, '_blank');
+  };
+
+  // 將歷史紀錄按國家分組
+  const groupedHistory = history.reduce((acc, curr) => {
+    const country = curr.country;
+    if (!acc[country]) acc[country] = [];
+    acc[country].push(curr);
+    return acc;
+  }, {});
+
+  return (
+    <div className="min-h-screen bg-gray-50 font-sans text-gray-800 flex flex-col">
+      {/* 頂部 Header */}
+      <div className="bg-white px-5 pt-12 pb-4 shadow-sm rounded-b-3xl z-10">
+        <div className="flex justify-center items-center">
+          <h1 className="text-2xl font-black text-orange-600 flex items-center gap-2 tracking-wide">
+            <Utensils className="w-7 h-7" />
+            搜搜餐廳
+          </h1>
+        </div>
+        <p className="text-center text-gray-500 text-sm mt-2 font-medium">
+          上傳 IG 或網頁截圖，一鍵跳轉 Google 地圖
+        </p>
+      </div>
+
+      {/* 主要內容區 */}
+      <div className="flex-1 px-5 py-8 flex flex-col">
+        
+        {/* 隱藏的檔案選擇器 */}
+        <input 
+          type="file" 
+          accept="image/*" 
+          className="hidden" 
+          ref={fileInputRef}
+          onChange={handleImageUpload}
+        />
+
+        {/* 狀態 1：尚未上傳圖片 */}
+        {!uploadedImage && (
+          <div className="flex-1 flex flex-col items-center justify-start mt-4 pb-12">
+            <button 
+              onClick={() => fileInputRef.current?.click()}
+              className="w-full max-w-sm aspect-[4/3] bg-white border-2 border-dashed border-orange-300 rounded-3xl flex flex-col items-center justify-center gap-4 hover:bg-orange-50 active:scale-95 transition-all shadow-sm shrink-0"
+            >
+              <div className="w-16 h-16 bg-orange-100 rounded-full flex items-center justify-center">
+                <UploadCloud className="w-8 h-8 text-orange-500" />
+              </div>
+              <div className="text-center">
+                <p className="text-lg font-bold text-gray-800">點擊上傳截圖或照片</p>
+                <p className="text-sm text-gray-400 mt-1">支援截圖、名片、店家照片</p>
+              </div>
+            </button>
+
+            {/* 新增：按國家分類的歷史紀錄區塊 */}
+            {history.length > 0 && (
+              <div className="w-full max-w-md mt-10 animate-in fade-in slide-in-from-bottom-4">
+                <div className="flex items-center gap-2 mb-4 text-gray-800 px-1">
+                  <Clock className="w-5 h-5 text-orange-500" />
+                  <h3 className="text-lg font-bold">搜尋紀錄</h3>
+                </div>
+                
+                <div className="space-y-6">
+                  {Object.entries(groupedHistory).map(([country, items]) => (
+                    <div key={country} className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
+                      <div className="flex items-center gap-2 mb-3 pb-3 border-b border-gray-50">
+                        <Globe className="w-4 h-4 text-gray-400" />
+                        <h4 className="font-bold text-gray-700">{country}</h4>
+                        <span className="text-xs bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full ml-auto">
+                          {items.length} 間
+                        </span>
+                      </div>
+                      <div className="space-y-4">
+                        {items.map(item => (
+                          <div key={item.id} className="flex items-center justify-between group">
+                            <div className="flex-1 pr-4 overflow-hidden">
+                              <p className="font-bold text-gray-900 truncate">{item.name || '未知店家'}</p>
+                              <p className="text-xs text-gray-400 truncate mt-0.5">{item.address || '無詳細地址'}</p>
+                            </div>
+                            <button
+                              onClick={() => openGoogleMaps(item)}
+                              className="w-10 h-10 rounded-full bg-orange-50 text-orange-600 flex items-center justify-center shrink-0 hover:bg-orange-500 hover:text-white transition-colors"
+                            >
+                              <MapIcon className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 狀態 2：已上傳圖片，處理中或顯示結果 */}
+        {uploadedImage && (
+          <div className="w-full max-w-md mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500">
+            {/* 圖片預覽 */}
+            <div className="relative w-full h-48 rounded-2xl overflow-hidden shadow-md bg-black">
+              <img 
+                src={uploadedImage} 
+                alt="Uploaded screenshot" 
+                className={`w-full h-full object-contain transition-all duration-500 ${isAnalyzing ? 'opacity-50 scale-105 blur-sm' : 'opacity-100'}`}
+              />
+              
+              {/* 載入中遮罩 */}
+              {isAnalyzing && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-white">
+                  <Loader2 className="w-10 h-10 animate-spin mb-3 text-orange-400" />
+                  <p className="font-bold tracking-widest text-shadow-md">{statusMessage}</p>
+                </div>
+              )}
+            </div>
+
+            {/* 分析結果卡片 */}
+            {!isAnalyzing && extractedLocation && (
+              <div className="mt-6 bg-white rounded-3xl p-6 shadow-[0_8px_30px_rgb(0,0,0,0.08)] border border-gray-100 relative overflow-hidden">
+                <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-orange-400 to-amber-400"></div>
+                
+                <div className="mb-6">
+                  <p className="text-xs font-bold text-orange-500 tracking-wider mb-2 uppercase">AI 辨識結果</p>
+                  <h2 className="text-2xl font-black text-gray-900 leading-tight">
+                    {extractedLocation.name || '未辨識出店名'}
+                  </h2>
+                  <div className="flex items-start mt-3 text-gray-600 bg-gray-50 p-3 rounded-xl">
+                    <MapPin className="w-5 h-5 mr-2 shrink-0 text-orange-500 mt-0.5" />
+                    <p className="text-sm font-medium leading-relaxed">
+                      {extractedLocation.address || '未辨識出詳細地址，將以店名進行搜尋'}
+                    </p>
+                  </div>
+                  {/* 新增：顯示國家標籤 */}
+                  <div className="flex items-center mt-3 text-xs font-bold text-gray-500 bg-gray-100 w-fit px-2 py-1 rounded">
+                    <Globe className="w-3 h-3 mr-1" />
+                    {extractedLocation.country}
+                  </div>
+                </div>
+
+                {/* 導航按鈕 */}
+                <button
+                  onClick={() => openGoogleMaps(extractedLocation)}
+                  className="w-full flex items-center justify-center gap-2 bg-gray-900 hover:bg-black active:scale-[0.98] text-white py-4 rounded-2xl font-bold text-lg transition-all shadow-lg"
+                >
+                  <MapIcon className="w-6 h-6" />
+                  開啟 Google 地圖
+                  <ChevronRight className="w-5 h-5 ml-1 opacity-70" />
+                </button>
+              </div>
+            )}
+
+            {/* 找不到資訊的狀態 */}
+            {!isAnalyzing && !extractedLocation && (
+              <div className="mt-6 bg-white rounded-3xl p-6 shadow-sm border border-gray-100 text-center">
+                <div className="w-16 h-16 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-3">
+                  <ImageIcon className="w-8 h-8 text-red-400" />
+                </div>
+                <h3 className="text-lg font-bold text-gray-800">無法辨識</h3>
+                <p className="text-gray-500 text-sm mt-1 mb-4">{statusMessage}</p>
+              </div>
+            )}
+
+            {/* 重新上傳按鈕 */}
+            {!isAnalyzing && (
+              <button 
+                onClick={resetApp}
+                className="mt-6 mx-auto flex items-center justify-center gap-2 text-gray-500 hover:text-orange-600 font-medium py-2 px-4 rounded-full hover:bg-orange-50 transition-colors"
+              >
+                <RefreshCw className="w-4 h-4" />
+                重新上傳另一張截圖
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
